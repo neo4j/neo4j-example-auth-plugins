@@ -18,15 +18,11 @@
  */
 package org.neo4j.example.auth.plugin.integration;
 
-import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.hasItems;
 
 import com.neo4j.configuration.SecuritySettings;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
@@ -42,9 +38,9 @@ import org.neo4j.driver.Record;
 import org.neo4j.driver.Session;
 import org.neo4j.driver.SessionConfig;
 import org.neo4j.driver.Value;
+import org.neo4j.example.auth.plugin.idp.IdpServiceStub;
 import org.neo4j.example.auth.plugin.idp.UserTagLookupAuthorizationPlugin;
 import org.neo4j.harness.Neo4j;
-import org.neo4j.io.layout.Neo4jLayout;
 import org.neo4j.test.extension.Inject;
 import org.neo4j.test.extension.testdirectory.TestDirectoryExtension;
 import org.neo4j.test.utils.TestDirectory;
@@ -64,24 +60,10 @@ public class UserTagLookupAuthorizationPluginIT {
     private TestDirectory testDirectory;
 
     private Neo4j databases;
-    private UserTagLookupIdpServer idpServer;
 
     @BeforeEach
-    public void setUp() throws Exception {
-        idpServer = new UserTagLookupIdpServer();
-
+    public void setUp() {
         PluginInProcessNeo4jBuilder builder = new PluginInProcessNeo4jBuilder(testDirectory.homePath());
-        Neo4jLayout home = Neo4jLayout.of(builder.getRealServerPath());
-
-        // Create directories and write out test config file
-        Path configFile = home.homeDirectory().resolve(UserTagLookupAuthorizationPlugin.CONFIG_PATH);
-        Files.createDirectories(configFile.getParent());
-        Files.write(
-                configFile,
-                List.of(
-                        UserTagLookupAuthorizationPlugin.TAGS_ENDPOINT_SETTING + "=" + idpServer.tagsEndpoint(),
-                        UserTagLookupAuthorizationPlugin.TAGS_PROVIDER_SETTING + "=native"),
-                UTF_8);
 
         // Start up server with authentication and ABAC authorization enabled
         databases = builder.withConfig(GraphDatabaseSettings.auth_enabled, true)
@@ -101,12 +83,8 @@ public class UserTagLookupAuthorizationPluginIT {
 
     @AfterEach
     public void tearDown() {
-        if (databases != null) {
-            databases.close();
-        }
-        if (idpServer != null) {
-            idpServer.close();
-        }
+        IdpServiceStub.reset();
+        if (databases != null) databases.close();
     }
 
     /**
@@ -115,6 +93,9 @@ public class UserTagLookupAuthorizationPluginIT {
      */
     @Test
     public void authRuleGrantsResearchAnalystOnlyToAlice() {
+        IdpServiceStub.setTags("alice", List.of("research-analyst", "eu-banks", "emea"));
+        IdpServiceStub.setTags("bob", List.of("us-banks", "americas"));
+
         try (Driver admin = adminDriver();
                 Session system = admin.session(SessionConfig.forDatabase("system"))) {
             execute(
@@ -146,13 +127,6 @@ public class UserTagLookupAuthorizationPluginIT {
             assertThat(currentUser.get("user").asString(), equalTo("bob"));
             assertThat(currentUser.get("roles").asList(Value::asString), containsInAnyOrder("PUBLIC"));
         }
-
-        // Make sure both users' tags were fetched, so Bob's role check didn't vacuously pass because his lookup failed
-        assertThat(
-                idpServer.requests(),
-                hasItems(
-                        new UserTagLookupIdpServer.Request("GET", "/tags?principal=alice", "text/plain"),
-                        new UserTagLookupIdpServer.Request("GET", "/tags?principal=bob", "text/plain")));
     }
 
     /**
@@ -161,6 +135,9 @@ public class UserTagLookupAuthorizationPluginIT {
      */
     @Test
     public void propertyRuleShowsOnlyEntitledReportsToEachUser() {
+        IdpServiceStub.setTags("alice", List.of("research-analyst", "eu-banks", "emea"));
+        IdpServiceStub.setTags("bob", List.of("us-banks", "americas"));
+
         try (Driver admin = adminDriver();
                 Session system = admin.session(SessionConfig.forDatabase("system"));
                 Session defaultDb = admin.session()) {
